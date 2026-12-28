@@ -82,18 +82,25 @@ def _pendientes_query(db: Session, lunes: date):
     )
 
 
-def listar_semanas(db: Session, cantidad: int = 8) -> list[dict]:
+def listar_semanas(db: Session, cantidad: int = 8, vendedor_id: int | None = None) -> list[dict]:
     """Últimas `cantidad` semanas (incluida la en curso) más cualquier semana
     anterior que todavía tenga comisiones pendientes, con el total pendiente
-    y el liquidado de cada una. Ordenadas de la más nueva a la más vieja."""
+    y el liquidado de cada una. Ordenadas de la más nueva a la más vieja.
+    Con vendedor_id, todo se calcula sólo para ese vendedor."""
+    pendientes = db.query(Comision.created_at, Comision.monto).filter(Comision.liquidacion_id.is_(None))
+    liquidadas = db.query(LiquidacionComision.semana_desde, LiquidacionComision.total).filter(
+        LiquidacionComision.estado == "confirmada"
+    )
+    if vendedor_id is not None:
+        pendientes = pendientes.filter(Comision.vendedor_id == vendedor_id)
+        liquidadas = liquidadas.filter(LiquidacionComision.vendedor_id == vendedor_id)
+
     lunes_actual = lunes_de(hoy_ar())
     semanas = {lunes_actual - timedelta(weeks=i) for i in range(cantidad)}
 
     pendiente_total: dict[date, Decimal] = defaultdict(Decimal)
     pendiente_cantidad: dict[date, int] = defaultdict(int)
-    for created_at, monto in (
-        db.query(Comision.created_at, Comision.monto).filter(Comision.liquidacion_id.is_(None)).all()
-    ):
+    for created_at, monto in pendientes.all():
         lunes = semana_de(created_at)[0]
         pendiente_total[lunes] += monto
         pendiente_cantidad[lunes] += 1
@@ -101,11 +108,7 @@ def listar_semanas(db: Session, cantidad: int = 8) -> list[dict]:
 
     desde = min(semanas)
     liquidado_total: dict[date, Decimal] = defaultdict(Decimal)
-    for semana_desde, total in (
-        db.query(LiquidacionComision.semana_desde, LiquidacionComision.total)
-        .filter(LiquidacionComision.estado == "confirmada", LiquidacionComision.semana_desde >= desde)
-        .all()
-    ):
+    for semana_desde, total in liquidadas.filter(LiquidacionComision.semana_desde >= desde).all():
         liquidado_total[semana_desde] += total
     semanas |= set(liquidado_total)
 

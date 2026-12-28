@@ -800,12 +800,13 @@ async def generar_comisiones_pendientes(
 @router.get("/liquidaciones/semanas")
 async def list_semanas_liquidacion(
     cantidad: int = Query(8, ge=1, le=52),
+    vendedor_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     _: bool = Depends(verify_admin),
 ):
     """Últimas semanas (lunes a domingo) más las anteriores que todavía
     tienen comisiones pendientes, con pendiente y liquidado de cada una."""
-    return liquidaciones.listar_semanas(db, cantidad=cantidad)
+    return liquidaciones.listar_semanas(db, cantidad=cantidad, vendedor_id=vendedor_id)
 
 
 @router.get("/liquidaciones/semana")

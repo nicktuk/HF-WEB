@@ -542,6 +542,8 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
   const [filtroVendedor, setFiltroVendedor] = useState('')
   const [semanas, setSemanas] = useState<SemanaInfo[]>([])
   const [semanaSel, setSemanaSel] = useState<string | null>(null)
+  // Vendedor de las semanas en pantalla: sólo se salta de semana al cambiarlo, no al refrescar.
+  const vendedorCargado = useRef('')
   const [resumen, setResumen] = useState<ResumenSemana | null>(null)
   const [loading, setLoading] = useState(true)
   const [expandido, setExpandido] = useState<number | null>(null)
@@ -557,14 +559,23 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
 
   useEffect(() => {
     if (!apiKey) return
-    apiFetch('/admin/liquidaciones/semanas', apiKey)
+    // Si se cambia de vendedor antes de que responda, se descarta la respuesta vieja.
+    let vigente = true
+    apiFetch(`/admin/liquidaciones/semanas${filtroVendedor ? `?vendedor_id=${filtroVendedor}` : ''}`, apiKey)
       .then(res => (res.ok ? res.json() : []))
       .then((data: SemanaInfo[]) => {
+        if (!vigente) return
         setSemanas(data)
-        // Por defecto, la última semana cerrada.
-        setSemanaSel(sel => sel ?? data.find(s => s.cerrada)?.semana_desde ?? data[0]?.semana_desde ?? null)
+        const ultima = data.find(s => s.cerrada)?.semana_desde ?? data[0]?.semana_desde ?? null
+        // Al elegir un vendedor, su semana impaga más vieja; si no debe ninguna, la última cerrada.
+        const impagas = data.filter(s => s.cerrada && s.pendiente_cantidad > 0)
+        const inicial = (filtroVendedor && impagas[impagas.length - 1]?.semana_desde) || ultima
+        const cambioVendedor = vendedorCargado.current !== filtroVendedor
+        vendedorCargado.current = filtroVendedor
+        setSemanaSel(sel => (cambioVendedor || !sel ? inicial : sel))
       })
-  }, [apiKey, version])
+    return () => { vigente = false }
+  }, [apiKey, filtroVendedor, version])
 
   useEffect(() => {
     if (!apiKey || !semanaSel) return
@@ -582,7 +593,11 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
   }, [apiKey, semanaSel, version])
 
   const ultimaCerrada = semanas.find(s => s.cerrada)?.semana_desde
-  const atrasadas = semanas.filter(s => s.cerrada && s.pendiente_cantidad > 0 && s.semana_desde !== ultimaCerrada)
+  // Por vendedor se cuentan todas las impagas; en general, sólo las anteriores a la última cerrada.
+  const atrasadas = semanas.filter(
+    s => s.cerrada && s.pendiente_cantidad > 0 && (filtroVendedor !== '' || s.semana_desde !== ultimaCerrada),
+  )
+  const nombreFiltro = vendedores.find(v => String(v.id) === filtroVendedor)?.nombre ?? 'El vendedor'
 
   // Con el filtro puesto, los totales, "seleccionar todos" y el botón Liquidar
   // cuentan sólo lo que se ve: nunca se liquida a un vendedor oculto.
@@ -679,9 +694,16 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
     <div className="space-y-4">
       <PagosAnteriores apiKey={apiKey} onCambio={onCambio} />
 
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium text-gray-700">Vendedor</span>
+        <FiltroVendedor vendedores={vendedores} value={filtroVendedor} onChange={setFiltroVendedor} />
+      </div>
+
       {atrasadas.length > 0 && (
         <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-sm text-red-800">
-          Hay {atrasadas.length} semana{atrasadas.length === 1 ? '' : 's'} anterior{atrasadas.length === 1 ? '' : 'es'} con comisiones sin liquidar
+          {filtroVendedor
+            ? `${nombreFiltro} tiene ${atrasadas.length} semana${atrasadas.length === 1 ? '' : 's'} sin liquidar `
+            : `Hay ${atrasadas.length} semana${atrasadas.length === 1 ? '' : 's'} anterior${atrasadas.length === 1 ? '' : 'es'} con comisiones sin liquidar `}
           ({pesos(atrasadas.reduce((s, x) => s + x.pendiente_total, 0))}).
         </div>
       )}
@@ -719,7 +741,6 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
                 {liquidadoVisible > 0 && <> · Ya liquidado {pesos(liquidadoVisible)}</>}
               </p>
             </div>
-            <FiltroVendedor vendedores={vendedores} value={filtroVendedor} onChange={setFiltroVendedor} />
           </div>
 
           {resumen.en_curso && (
