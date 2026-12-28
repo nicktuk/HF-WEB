@@ -123,17 +123,8 @@ def listar_semanas(db: Session, cantidad: int = 8, vendedor_id: int | None = Non
     ]
 
 
-def resumen_semana(db: Session, semana_desde: date) -> dict:
-    """Comisiones pendientes de una semana agrupadas por vendedor, más las
-    liquidaciones confirmadas que ya tiene esa semana."""
-    _validar_lunes(semana_desde)
-    pendientes = (
-        _pendientes_query(db, semana_desde)
-        .options(selectinload(Comision.vendedor))
-        .order_by(Comision.vendedor_id, Comision.created_at, Comision.id)
-        .all()
-    )
-
+def _por_vendedor(pendientes: list[Comision]) -> list[dict]:
+    """Agrupa comisiones por vendedor con sus totales, de mayor a menor."""
     por_vendedor: dict[int, dict] = {}
     for c in pendientes:
         v = por_vendedor.get(c.vendedor_id)
@@ -153,6 +144,42 @@ def resumen_semana(db: Session, semana_desde: date) -> dict:
         v["total_mayorista" if c.pedido_id is not None else "total_minorista"] += monto
         v["comisiones"].append(comision_dict(c))
 
+    return sorted(por_vendedor.values(), key=lambda v: v["total"], reverse=True)
+
+
+def resumen_pendientes(db: Session, vendedor_id: int | None = None) -> list[dict]:
+    """Todo lo pendiente de las semanas cerradas (la en curso no se puede
+    liquidar), de la más vieja a la más nueva y agrupado por vendedor."""
+    fin, _ = rango_utc(lunes_de(hoy_ar()), hoy_ar())
+    q = db.query(Comision).filter(Comision.liquidacion_id.is_(None), Comision.created_at < fin)
+    if vendedor_id is not None:
+        q = q.filter(Comision.vendedor_id == vendedor_id)
+    por_semana: dict[date, list[Comision]] = defaultdict(list)
+    for c in q.options(selectinload(Comision.vendedor)).order_by(Comision.created_at, Comision.id).all():
+        por_semana[semana_de(c.created_at)[0]].append(c)
+
+    semanas = []
+    for lunes in sorted(por_semana):
+        vendedores = _por_vendedor(por_semana[lunes])
+        semanas.append({
+            **_semana_info(lunes),
+            "vendedores": vendedores,
+            "total_pendiente": sum(v["total"] for v in vendedores),
+        })
+    return semanas
+
+
+def resumen_semana(db: Session, semana_desde: date) -> dict:
+    """Comisiones pendientes de una semana agrupadas por vendedor, más las
+    liquidaciones confirmadas que ya tiene esa semana."""
+    _validar_lunes(semana_desde)
+    pendientes = (
+        _pendientes_query(db, semana_desde)
+        .options(selectinload(Comision.vendedor))
+        .order_by(Comision.vendedor_id, Comision.created_at, Comision.id)
+        .all()
+    )
+
     liquidaciones = (
         db.query(LiquidacionComision)
         .options(selectinload(LiquidacionComision.vendedor), selectinload(LiquidacionComision.comisiones))
@@ -164,7 +191,7 @@ def resumen_semana(db: Session, semana_desde: date) -> dict:
         .all()
     )
 
-    vendedores = sorted(por_vendedor.values(), key=lambda v: v["total"], reverse=True)
+    vendedores = _por_vendedor(pendientes)
     return {
         **_semana_info(semana_desde),
         "vendedores": vendedores,
@@ -174,7 +201,7 @@ def resumen_semana(db: Session, semana_desde: date) -> dict:
     }
 
 
-def liquidar_semana(
+def _crear_liquidaciones_semana(
     db: Session,
     semana_desde: date,
     vendedores: list[dict],
@@ -182,9 +209,9 @@ def liquidar_semana(
     medio_pago: str | None = None,
     notas: str | None = None,
     registrar_gasto: bool = True,
-) -> list[dict]:
-    """Crea una liquidación por vendedor para la semana dada, todo en una
-    sola transacción. Cada item de `vendedores` es {vendedor_id,
+) -> list[LiquidacionComision]:
+    """Crea una liquidación por vendedor para la semana dada, sin hacer
+    commit. Cada item de `vendedores` es {vendedor_id,
     comision_ids?}: sin comision_ids se liquidan todas sus pendientes de la
     semana; con comision_ids, sólo esas (tienen que estar pendientes, ser de
     ese vendedor y de esa semana). Un vendedor sin nada pendiente se saltea."""
@@ -259,11 +286,59 @@ def liquidar_semana(
 
     if not creadas:
         raise ValidationError("No hay comisiones pendientes para liquidar en esa semana.")
+    return creadas
 
+
+def liquidar_semanas(
+    db: Session,
+    semanas: list[dict],
+    fecha_pago: date | None = None,
+    medio_pago: str | None = None,
+    notas: str | None = None,
+    registrar_gasto: bool = True,
+) -> list[dict]:
+    """Liquida una o varias semanas en una sola transacción: una liquidación
+    por vendedor y semana, o ninguna si algo falla. Cada item de `semanas` es
+    {semana_desde, vendedores} (ver _crear_liquidaciones_semana)."""
+    if not semanas:
+        raise ValidationError("No se eligió ninguna semana.")
+    lunes = [s["semana_desde"] for s in semanas]
+    if len(set(lunes)) != len(lunes):
+        raise ValidationError("Hay semanas repetidas en la liquidación.")
+
+    creadas: list[LiquidacionComision] = []
+    try:
+        for s in semanas:
+            creadas += _crear_liquidaciones_semana(
+                db, s["semana_desde"], s["vendedores"], fecha_pago, medio_pago, notas, registrar_gasto
+            )
+    except Exception:
+        db.rollback()
+        raise
     db.commit()
     for l in creadas:
         db.refresh(l)
     return [liquidacion_dict(l) for l in creadas]
+
+
+def liquidar_semana(
+    db: Session,
+    semana_desde: date,
+    vendedores: list[dict],
+    fecha_pago: date | None = None,
+    medio_pago: str | None = None,
+    notas: str | None = None,
+    registrar_gasto: bool = True,
+) -> list[dict]:
+    """Liquida una sola semana (ver liquidar_semanas)."""
+    return liquidar_semanas(
+        db,
+        [{"semana_desde": semana_desde, "vendedores": vendedores}],
+        fecha_pago=fecha_pago,
+        medio_pago=medio_pago,
+        notas=notas,
+        registrar_gasto=registrar_gasto,
+    )
 
 
 def listar_liquidaciones(

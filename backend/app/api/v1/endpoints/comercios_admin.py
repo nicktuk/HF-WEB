@@ -853,6 +853,49 @@ async def create_liquidaciones(
         raise HTTPException(e.status_code, e.message)
 
 
+@router.get("/liquidaciones/pendientes")
+async def get_liquidaciones_pendientes(
+    vendedor_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    _: bool = Depends(verify_admin),
+):
+    """Todas las comisiones pendientes de semanas cerradas, por semana y vendedor."""
+    return liquidaciones.resumen_pendientes(db, vendedor_id=vendedor_id)
+
+
+@router.post("/liquidaciones/varias", status_code=201)
+async def create_liquidaciones_varias(
+    body: dict,
+    db: Session = Depends(get_db),
+    _: bool = Depends(verify_admin),
+):
+    """Liquida varias semanas cerradas en una sola transacción (todo o nada).
+    Body: {semanas: [{semana_desde, vendedores: [{vendedor_id,
+    comision_ids?}]}], fecha_pago?, medio_pago?, notas?, registrar_gasto?}."""
+    try:
+        fecha_pago = date.fromisoformat(body["fecha_pago"]) if body.get("fecha_pago") else None
+        semanas = [
+            {"semana_desde": date.fromisoformat(s["semana_desde"]), "vendedores": s["vendedores"]}
+            for s in body["semanas"]
+        ]
+        if any(not isinstance(s["vendedores"], list) or any("vendedor_id" not in v for v in s["vendedores"]) for s in semanas):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(422, "Body inválido: semanas [{semana_desde (YYYY-MM-DD), vendedores [{vendedor_id}]}] es obligatorio.")
+    try:
+        return liquidaciones.liquidar_semanas(
+            db,
+            semanas,
+            fecha_pago=fecha_pago,
+            medio_pago=body.get("medio_pago"),
+            notas=body.get("notas"),
+            registrar_gasto=bool(body.get("registrar_gasto", True)),
+        )
+    except AppException as e:
+        db.rollback()
+        raise HTTPException(e.status_code, e.message)
+
+
 @router.get("/liquidaciones/pagos-anteriores")
 async def preview_pagos_anteriores(
     hasta: date = Query(..., description="Domingo de corte"),
