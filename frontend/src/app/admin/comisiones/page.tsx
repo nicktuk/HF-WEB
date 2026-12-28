@@ -421,6 +421,83 @@ function TablaComisiones({ apiKey, comisiones, seleccion, renderTasa, renderMont
   )
 }
 
+interface DatosPago {
+  fecha: string
+  medio: string
+  notas: string
+  registrarGasto: boolean
+}
+
+const pagoInicial = (): DatosPago => ({ fecha: hoyAr(), medio: 'Transferencia', notas: '', registrarGasto: true })
+
+const pagoBody = (p: DatosPago) => ({
+  fecha_pago: p.fecha || undefined,
+  medio_pago: p.medio || undefined,
+  notas: p.notas || undefined,
+  registrar_gasto: p.registrarGasto,
+})
+
+function FormPago({ pago, onChange, onLiquidar, liquidando, deshabilitado, textoBoton, textoGasto, error }: {
+  pago: DatosPago
+  onChange: (p: DatosPago) => void
+  onLiquidar: () => void
+  liquidando: boolean
+  deshabilitado: boolean
+  textoBoton: string
+  textoGasto: string
+  error: string | null
+}) {
+  return (
+    <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <label className="text-xs text-gray-500 space-y-1">
+          <span>Fecha de pago</span>
+          <input
+            type="date"
+            value={pago.fecha}
+            onChange={e => onChange({ ...pago, fecha: e.target.value })}
+            className="block w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm text-gray-900"
+          />
+        </label>
+        <label className="text-xs text-gray-500 space-y-1">
+          <span>Medio de pago</span>
+          <input
+            list="medios-pago"
+            value={pago.medio}
+            onChange={e => onChange({ ...pago, medio: e.target.value })}
+            className="block w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm text-gray-900"
+          />
+          <datalist id="medios-pago">
+            {MEDIOS_PAGO.map(m => <option key={m} value={m} />)}
+          </datalist>
+        </label>
+        <label className="text-xs text-gray-500 space-y-1">
+          <span>Notas (opcional)</span>
+          <input
+            value={pago.notas}
+            onChange={e => onChange({ ...pago, notas: e.target.value })}
+            className="block w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm text-gray-900"
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-sm text-gray-700">
+          <input type="checkbox" checked={pago.registrarGasto} onChange={e => onChange({ ...pago, registrarGasto: e.target.checked })} />
+          {textoGasto}
+        </label>
+        <button
+          onClick={onLiquidar}
+          disabled={liquidando || deshabilitado}
+          className="text-sm font-medium bg-emerald-600 text-white rounded-lg px-4 py-2 hover:bg-emerald-700 disabled:opacity-50"
+        >
+          {liquidando ? 'Liquidando...' : textoBoton}
+        </button>
+      </div>
+      {error && <p className="text-sm text-red-600">{error}</p>}
+    </div>
+  )
+}
+
 type Tab = 'liquidar' | 'historial' | 'detalle'
 
 export default function ComisionesAdminPage() {
@@ -549,10 +626,8 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
   const [expandido, setExpandido] = useState<number | null>(null)
   // vendedor_id -> ids de comisiones tildadas
   const [seleccion, setSeleccion] = useState<Record<number, Set<number>>>({})
-  const [fechaPago, setFechaPago] = useState(hoyAr())
-  const [medioPago, setMedioPago] = useState('Transferencia')
-  const [notas, setNotas] = useState('')
-  const [registrarGasto, setRegistrarGasto] = useState(true)
+  const [verTodo, setVerTodo] = useState(false)
+  const [pago, setPago] = useState<DatosPago>(pagoInicial)
   const [liquidando, setLiquidando] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [ok, setOk] = useState<string | null>(null)
@@ -654,7 +729,7 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
     const msg = `¿Liquidar la semana ${rangoSemana(resumen)}?\n\n` +
       seleccionados.map(x => `• ${x.vendedor.vendedor_nombre ?? `Vendedor #${x.vendedor.vendedor_id}`}: ${pesos(x.total)}`).join('\n') +
       `\n\nTotal: ${pesos(totalSeleccionado)}` +
-      (registrarGasto ? '\nSe registra un gasto por vendedor.' : '')
+      (pago.registrarGasto ? '\nSe registra un gasto por vendedor.' : '')
     if (!window.confirm(msg)) return
 
     setLiquidando(true)
@@ -664,10 +739,7 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
       method: 'POST',
       body: JSON.stringify({
         semana_desde: resumen.semana_desde,
-        fecha_pago: fechaPago || undefined,
-        medio_pago: medioPago || undefined,
-        notas: notas || undefined,
-        registrar_gasto: registrarGasto,
+        ...pagoBody(pago),
         // Siempre mandamos los ids para liquidar exactamente lo que se ve en pantalla.
         vendedores: seleccionados.map(x => ({ vendedor_id: x.vendedor.vendedor_id, comision_ids: Array.from(x.ids) })),
       }),
@@ -679,7 +751,7 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
     }
     const creadas: Liquidacion[] = await res.json()
     setOk(`Listo: ${creadas.length} ${creadas.length === 1 ? 'liquidación' : 'liquidaciones'} por ${pesos(creadas.reduce((s, l) => s + l.total, 0))}.`)
-    setNotas('')
+    setPago(p => ({ ...p, notas: '' }))
     onCambio()
   }
 
@@ -700,14 +772,34 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
       </div>
 
       {atrasadas.length > 0 && (
-        <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-sm text-red-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-sm text-red-800">
+          <span>
           {filtroVendedor
             ? `${nombreFiltro} tiene ${atrasadas.length} semana${atrasadas.length === 1 ? '' : 's'} sin liquidar `
             : `Hay ${atrasadas.length} semana${atrasadas.length === 1 ? '' : 's'} anterior${atrasadas.length === 1 ? '' : 'es'} con comisiones sin liquidar `}
           ({pesos(atrasadas.reduce((s, x) => s + x.pendiente_total, 0))}).
+          </span>
+          {!verTodo && (
+            <button
+              onClick={() => { setOk(null); setVerTodo(true) }}
+              className="text-xs font-medium bg-red-700 text-white rounded-lg px-3 py-1.5 hover:bg-red-800"
+            >
+              Ver todo lo pendiente
+            </button>
+          )}
         </div>
       )}
 
+      {verTodo ? (
+        <PendientesTodo
+          apiKey={apiKey}
+          vendedorId={filtroVendedor}
+          version={version}
+          onCambio={onCambio}
+          onVolver={() => setVerTodo(false)}
+        />
+      ) : (
+      <>
       <div className="flex gap-2 overflow-x-auto pb-1">
         {semanas.map(s => (
           <button
@@ -834,55 +926,16 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
           )}
 
           {resumen.cerrada && visibles.length > 0 && (
-            <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="text-xs text-gray-500 space-y-1">
-                  <span>Fecha de pago</span>
-                  <input
-                    type="date"
-                    value={fechaPago}
-                    onChange={e => setFechaPago(e.target.value)}
-                    className="block w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm text-gray-900"
-                  />
-                </label>
-                <label className="text-xs text-gray-500 space-y-1">
-                  <span>Medio de pago</span>
-                  <input
-                    list="medios-pago"
-                    value={medioPago}
-                    onChange={e => setMedioPago(e.target.value)}
-                    className="block w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm text-gray-900"
-                  />
-                  <datalist id="medios-pago">
-                    {MEDIOS_PAGO.map(m => <option key={m} value={m} />)}
-                  </datalist>
-                </label>
-                <label className="text-xs text-gray-500 space-y-1">
-                  <span>Notas (opcional)</span>
-                  <input
-                    value={notas}
-                    onChange={e => setNotas(e.target.value)}
-                    className="block w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm text-gray-900"
-                  />
-                </label>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="flex items-center gap-2 text-sm text-gray-700">
-                  <input type="checkbox" checked={registrarGasto} onChange={e => setRegistrarGasto(e.target.checked)} />
-                  Registrar como gasto (uno por vendedor)
-                </label>
-                <button
-                  onClick={liquidar}
-                  disabled={liquidando || seleccionados.length === 0}
-                  className="text-sm font-medium bg-emerald-600 text-white rounded-lg px-4 py-2 hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {liquidando
-                    ? 'Liquidando...'
-                    : `Liquidar ${seleccionados.length} vendedor${seleccionados.length === 1 ? '' : 'es'} · ${pesos(totalSeleccionado)}`}
-                </button>
-              </div>
-              {error && <p className="text-sm text-red-600">{error}</p>}
-            </div>
+            <FormPago
+              pago={pago}
+              onChange={setPago}
+              onLiquidar={liquidar}
+              liquidando={liquidando}
+              deshabilitado={seleccionados.length === 0}
+              textoBoton={`Liquidar ${seleccionados.length} vendedor${seleccionados.length === 1 ? '' : 'es'} · ${pesos(totalSeleccionado)}`}
+              textoGasto="Registrar como gasto (uno por vendedor)"
+              error={error}
+            />
           )}
           {ok && <p className="text-sm text-emerald-700">{ok}</p>}
 
@@ -902,6 +955,233 @@ function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
               </div>
             </div>
           )}
+        </>
+      )}
+      </>
+      )}
+    </div>
+  )
+}
+
+// ─── Todo lo pendiente (varias semanas juntas) ──────────────────────────────
+
+interface SemanaPendiente {
+  semana_desde: string
+  semana_hasta: string
+  vendedores: VendedorSemana[]
+  total_pendiente: number
+}
+
+function CheckGrupo({ ids, seleccion, onChange, label }: {
+  ids: number[]
+  seleccion: Set<number>
+  onChange: (ids: number[], tildar: boolean) => void
+  label: string
+}) {
+  const tildados = ids.filter(id => seleccion.has(id)).length
+  const todos = ids.length > 0 && tildados === ids.length
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      checked={todos}
+      ref={el => { if (el) el.indeterminate = tildados > 0 && !todos }}
+      onChange={() => onChange(ids, !todos)}
+    />
+  )
+}
+
+function PendientesTodo({ apiKey, vendedorId, version, onCambio, onVolver }: {
+  apiKey: string
+  vendedorId: string
+  version: number
+  onCambio: () => void
+  onVolver: () => void
+}) {
+  // null = cargando
+  const [semanas, setSemanas] = useState<SemanaPendiente[] | null>(null)
+  const [seleccion, setSeleccion] = useState<Set<number>>(new Set())
+  const [abiertos, setAbiertos] = useState<Set<string>>(new Set())
+  const [pago, setPago] = useState<DatosPago>(pagoInicial)
+  const [liquidando, setLiquidando] = useState(false)
+  const [errorCarga, setErrorCarga] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [ok, setOk] = useState<string | null>(null)
+
+  useEffect(() => { setOk(null); setError(null) }, [vendedorId])
+
+  useEffect(() => {
+    if (!apiKey) return
+    let vigente = true
+    setSemanas(null)
+    setErrorCarga(false)
+    apiFetch(`/admin/liquidaciones/pendientes${vendedorId ? `?vendedor_id=${vendedorId}` : ''}`, apiKey)
+      .then(res => { if (!res.ok) throw new Error(); return res.json() })
+      .then((data: SemanaPendiente[]) => {
+        if (!vigente) return
+        setSemanas(data)
+        setSeleccion(new Set(data.flatMap(s => s.vendedores.flatMap(v => v.comisiones.map(c => c.id)))))
+      })
+      .catch(() => { if (vigente) setErrorCarga(true) })
+    return () => { vigente = false }
+  }, [apiKey, vendedorId, version])
+
+  // Lo tildado, por semana y vendedor: es exactamente lo que se liquida.
+  const elegido = useMemo(() => (semanas ?? [])
+    .map(s => ({
+      semana: s,
+      vendedores: s.vendedores
+        .map(v => {
+          const cs = v.comisiones.filter(c => seleccion.has(c.id))
+          return { vendedor: v, ids: cs.map(c => c.id), total: cs.reduce((t, c) => t + c.monto, 0) }
+        })
+        .filter(x => x.ids.length > 0),
+    }))
+    .filter(x => x.vendedores.length > 0), [semanas, seleccion])
+  const total = elegido.reduce((t, s) => t + s.vendedores.reduce((u, v) => u + v.total, 0), 0)
+
+  function tildar(ids: number[], valor: boolean) {
+    setSeleccion(prev => {
+      const next = new Set(prev)
+      ids.forEach(id => { if (valor) next.add(id); else next.delete(id) })
+      return next
+    })
+  }
+
+  function toggleAbierto(clave: string) {
+    setAbiertos(prev => {
+      const next = new Set(prev)
+      if (next.has(clave)) next.delete(clave)
+      else next.add(clave)
+      return next
+    })
+  }
+
+  async function liquidar() {
+    if (elegido.length === 0) return
+    const msg = `¿Liquidar ${elegido.length} semana${elegido.length === 1 ? '' : 's'}?\n\n` +
+      elegido.map(s => `${rangoSemana(s.semana)}\n` + s.vendedores
+        .map(v => `  • ${v.vendedor.vendedor_nombre ?? `Vendedor #${v.vendedor.vendedor_id}`}: ${pesos(v.total)}`).join('\n')).join('\n') +
+      `\n\nTotal: ${pesos(total)}` +
+      (pago.registrarGasto ? '\nSe registra un gasto por vendedor y semana.' : '')
+    if (!window.confirm(msg)) return
+
+    setLiquidando(true)
+    setError(null)
+    setOk(null)
+    try {
+      const res = await apiFetch('/admin/liquidaciones/varias', apiKey, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...pagoBody(pago),
+          semanas: elegido.map(s => ({
+            semana_desde: s.semana.semana_desde,
+            vendedores: s.vendedores.map(v => ({ vendedor_id: v.vendedor.vendedor_id, comision_ids: v.ids })),
+          })),
+        }),
+      })
+      if (!res.ok) {
+        setError(await errorDe(res))
+        return
+      }
+      const creadas: Liquidacion[] = await res.json()
+      setOk(`Listo: ${creadas.length} ${creadas.length === 1 ? 'liquidación' : 'liquidaciones'} por ${pesos(creadas.reduce((t, l) => t + l.total, 0))}.`)
+      setPago(p => ({ ...p, notas: '' }))
+      onCambio()
+    } catch {
+      setError('Se cortó la conexión. Antes de reintentar, revisá en Historial si la liquidación quedó registrada.')
+    } finally {
+      setLiquidando(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-gray-900">Todo lo pendiente</h2>
+        <button onClick={onVolver} className="text-sm text-blue-600 hover:underline">Volver a semanas</button>
+      </div>
+      {ok && <p className="text-sm text-emerald-700">{ok}</p>}
+
+      {errorCarga ? (
+        <p className="text-sm text-red-600">No se pudo cargar lo pendiente. Volvé a semanas e intentá de nuevo.</p>
+      ) : !semanas ? (
+        <p className="text-sm text-gray-400">Cargando...</p>
+      ) : semanas.length === 0 ? (
+        <p className="text-sm text-gray-500">No quedan comisiones pendientes de semanas cerradas.</p>
+      ) : (
+        <>
+          <label className="flex items-center gap-2 text-sm text-gray-700 w-fit">
+            <CheckGrupo
+              ids={semanas.flatMap(s => s.vendedores.flatMap(v => v.comisiones.map(c => c.id)))}
+              seleccion={seleccion}
+              onChange={tildar}
+              label="Seleccionar todo lo pendiente"
+            />
+            Seleccionar todo
+          </label>
+          {semanas.map(s => (
+            <div key={s.semana_desde} className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+              <div className="flex items-center gap-3 bg-gray-50 px-4 py-2 border-b border-gray-100">
+                <CheckGrupo
+                  ids={s.vendedores.flatMap(v => v.comisiones.map(c => c.id))}
+                  seleccion={seleccion}
+                  onChange={tildar}
+                  label={`Seleccionar semana del ${rangoSemana(s)}`}
+                />
+                <h3 className="text-sm font-semibold text-gray-800">Semana del {rangoSemana(s)}</h3>
+                <span className="ml-auto text-sm font-semibold text-gray-900">{pesos(s.total_pendiente)}</span>
+              </div>
+              <div className="divide-y divide-gray-100">
+                {s.vendedores.map(v => {
+                  const clave = `${s.semana_desde}-${v.vendedor_id}`
+                  const abierto = abiertos.has(clave)
+                  const nombre = v.vendedor_nombre ?? `Vendedor #${v.vendedor_id}`
+                  return (
+                    <div key={clave}>
+                      <div className="flex items-center gap-3 px-4 py-2 text-sm">
+                        <CheckGrupo
+                          ids={v.comisiones.map(c => c.id)}
+                          seleccion={seleccion}
+                          onChange={tildar}
+                          label={`Seleccionar ${nombre}, semana del ${rangoSemana(s)}`}
+                        />
+                        <button
+                          onClick={() => toggleAbierto(clave)}
+                          aria-expanded={abierto}
+                          className="flex items-center gap-1 font-medium text-gray-800 hover:underline"
+                        >
+                          {abierto ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                          {nombre}
+                        </button>
+                        <span className="text-gray-400">{v.cantidad} {v.cantidad === 1 ? 'comisión' : 'comisiones'}</span>
+                        <span className="ml-auto text-gray-900">{pesos(v.total)}</span>
+                      </div>
+                      {abierto && (
+                        <div className="bg-gray-50 px-4 py-3 overflow-x-auto">
+                          <TablaComisiones
+                            apiKey={apiKey}
+                            comisiones={v.comisiones}
+                            seleccion={{ ids: seleccion, onToggle: id => tildar([id], !seleccion.has(id)) }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+          <FormPago
+            pago={pago}
+            onChange={setPago}
+            onLiquidar={liquidar}
+            liquidando={liquidando}
+            deshabilitado={elegido.length === 0}
+            textoBoton={`Liquidar ${elegido.length} semana${elegido.length === 1 ? '' : 's'} · ${pesos(total)}`}
+            textoGasto="Registrar como gasto (uno por vendedor y semana)"
+            error={error}
+          />
         </>
       )}
     </div>
