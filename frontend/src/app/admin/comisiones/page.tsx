@@ -1,7 +1,8 @@
 'use client'
 
-import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { ChevronDown, ChevronRight, Printer } from 'lucide-react'
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
+import Link from 'next/link'
+import { ChevronDown, ChevronRight, ExternalLink, Printer } from 'lucide-react'
 import { useApiKey } from '@/hooks/useAuth'
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000/api/v1'
@@ -31,6 +32,7 @@ interface ComisionRow {
   vendedor_nombre: string | null
   pedido_id: number | null
   sale_id: number | null
+  venta_id: number | null
   cliente_nombre: string | null
   base: number
   tasa: number
@@ -39,6 +41,23 @@ interface ComisionRow {
   liquidacion_id: number | null
   created_at: string | null
   semana_desde: string | null
+}
+
+interface VentaItem {
+  id: number
+  product_name: string | null
+  color: string | null
+  quantity: number
+  delivered_quantity: number
+  delivered: boolean
+  paid: boolean
+  unit_price: number | string
+  total_price: number | string
+}
+
+interface VendedorOpcion {
+  id: number
+  nombre: string
 }
 
 interface VentaPendiente {
@@ -187,12 +206,228 @@ function imprimirLiquidacion(l: Liquidacion) {
   w.document.close()
 }
 
+// ─── Compartido por "A liquidar" y "Detalle" ─────────────────────────────────
+
+function FiltroVendedor({ vendedores, value, onChange }: {
+  vendedores: VendedorOpcion[]
+  value: string
+  onChange: (v: string) => void
+}) {
+  return (
+    <select
+      aria-label="Filtrar por vendedor"
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
+    >
+      <option value="">Todos los vendedores</option>
+      {vendedores.map(v => <option key={v.id} value={v.id}>{v.nombre}</option>)}
+    </select>
+  )
+}
+
+function LinkVenta({ c }: { c: ComisionRow }) {
+  const esPedido = c.pedido_id !== null
+  if (!esPedido && c.sale_id === null) return null
+  return (
+    <Link
+      href={esPedido ? `/admin/comercios/pedidos?pedido=${c.pedido_id}` : `/admin/ventas/${c.sale_id}`}
+      target="_blank"
+      // Con "opener" la pestaña nueva hereda el sessionStorage: sin "recordarme" la sesión vive ahí.
+      rel="opener"
+      className="inline-flex items-center gap-1 whitespace-nowrap text-blue-600 hover:text-blue-800 hover:underline"
+    >
+      {esPedido ? `Pedido #${c.pedido_id}` : `Venta #${c.sale_id}`}
+      <ExternalLink className="h-3 w-3" />
+    </Link>
+  )
+}
+
+function EstadoItem({ ok, parcial, si, no }: { ok: boolean; parcial?: string; si: string; no: string }) {
+  const color = ok ? 'bg-emerald-100 text-emerald-700' : parcial ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-700'
+  return (
+    <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${color}`}>
+      {ok ? si : parcial ?? no}
+    </span>
+  )
+}
+
+/** Ítems de una venta con su estado de entrega y cobro (sólo lectura). */
+function ItemsVenta({ apiKey, ventaId }: { apiKey: string; ventaId: number }) {
+  const [items, setItems] = useState<VentaItem[] | null>(null)
+  const [error, setError] = useState(false)
+
+  useEffect(() => {
+    let vigente = true
+    apiFetch(`/admin/sales/${ventaId}`, apiKey)
+      .then(res => { if (!res.ok) throw new Error(); return res.json() })
+      .then((venta: { items: VentaItem[] }) => { if (vigente) setItems(venta.items) })
+      .catch(() => { if (vigente) setError(true) })
+    return () => { vigente = false }
+  }, [apiKey, ventaId])
+
+  if (error) return <p className="text-xs text-red-600">No se pudieron cargar los ítems de la venta.</p>
+  if (!items) return <p className="text-xs text-gray-400">Cargando ítems...</p>
+  if (items.length === 0) return <p className="text-xs text-gray-500">La venta no tiene ítems.</p>
+  return (
+    <div className="overflow-x-auto bg-white border border-gray-200 rounded-lg">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="bg-gray-100 text-gray-500">
+            <th className="text-left px-3 py-1.5">Producto</th>
+            <th className="text-right px-3 py-1.5">Cant.</th>
+            <th className="text-center px-3 py-1.5">Entrega</th>
+            <th className="text-center px-3 py-1.5">Cobro</th>
+            <th className="text-right px-3 py-1.5">Precio</th>
+            <th className="text-right px-3 py-1.5">Total</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {items.map(i => (
+            <tr key={i.id}>
+              <td className="px-3 py-1.5 text-gray-800">
+                <span className="inline-flex items-center gap-2">
+                  {i.color && (
+                    <span className="w-3 h-3 rounded-full border border-gray-300 shrink-0" style={{ backgroundColor: i.color }} />
+                  )}
+                  {i.product_name ?? 'Producto manual'}
+                </span>
+              </td>
+              <td className="px-3 py-1.5 text-right text-gray-600">{i.quantity}</td>
+              <td className="px-3 py-1.5 text-center">
+                <EstadoItem
+                  ok={i.delivered}
+                  parcial={i.delivered_quantity > 0 ? `${i.delivered_quantity} de ${i.quantity}` : undefined}
+                  si="Entregado"
+                  no="Sin entregar"
+                />
+              </td>
+              <td className="px-3 py-1.5 text-center"><EstadoItem ok={i.paid} si="Cobrado" no="Sin cobrar" /></td>
+              <td className="px-3 py-1.5 text-right text-gray-600">{pesos(Number(i.unit_price))}</td>
+              <td className="px-3 py-1.5 text-right font-medium text-gray-800">{pesos(Number(i.total_price))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** Tabla de comisiones: cada fila es una venta que se puede abrir o expandir para ver sus ítems. */
+function TablaComisiones({ apiKey, comisiones, seleccion, renderTasa, renderMonto, mostrarVendedor = false, mostrarEstado = false }: {
+  apiKey: string
+  comisiones: ComisionRow[]
+  seleccion?: { ids: Set<number>; onToggle: (id: number) => void }
+  renderTasa?: (c: ComisionRow) => ReactNode
+  renderMonto?: (c: ComisionRow) => ReactNode
+  mostrarVendedor?: boolean
+  mostrarEstado?: boolean
+}) {
+  const [abiertas, setAbiertas] = useState<Set<number>>(new Set())
+  const columnas = 7 + (seleccion ? 1 : 0) + (mostrarVendedor ? 1 : 0) + (mostrarEstado ? 1 : 0)
+
+  function toggle(id: number) {
+    setAbiertas(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  return (
+    <table className="w-full text-xs">
+      <thead>
+        <tr className="text-gray-500">
+          {seleccion && <th className="w-8" />}
+          <th className="w-7" />
+          <th className="text-left py-1 pr-3">Canal</th>
+          {mostrarVendedor && <th className="text-left py-1 pr-3">Vendedor</th>}
+          <th className="text-left py-1 pr-3">Cliente</th>
+          <th className="text-left py-1 pr-3">Fecha</th>
+          <th className="text-right py-1 pr-3">Base</th>
+          <th className="text-right py-1 pr-3">Tasa</th>
+          <th className="text-right py-1">Comisión</th>
+          {mostrarEstado && <th className="text-right py-1 pl-3">Estado</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {comisiones.map(c => {
+          const abierta = abiertas.has(c.id)
+          return (
+            <Fragment key={c.id}>
+              <tr className="border-t border-gray-200">
+                {seleccion && (
+                  <td className="py-1.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Seleccionar comisión de ${c.cliente_nombre ?? 'la venta'}`}
+                      checked={seleccion.ids.has(c.id)}
+                      onChange={() => seleccion.onToggle(c.id)}
+                    />
+                  </td>
+                )}
+                <td className="py-1.5">
+                  {c.venta_id !== null && (
+                    <button
+                      onClick={() => toggle(c.id)}
+                      aria-expanded={abierta}
+                      aria-label={abierta ? 'Ocultar ítems' : 'Ver ítems'}
+                      className="p-1 text-gray-400 hover:text-gray-700"
+                    >
+                      {abierta ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                    </button>
+                  )}
+                </td>
+                <td className="py-1.5 pr-3">
+                  <span className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${CANAL_COLOR[c.canal]}`}>
+                    {CANAL_LABEL[c.canal]}
+                  </span>
+                </td>
+                {mostrarVendedor && <td className="py-1.5 pr-3 text-gray-700">{c.vendedor_nombre ?? '—'}</td>}
+                <td className="py-1.5 pr-3 text-gray-700">
+                  {c.cliente_nombre ?? '—'}
+                  <span className="text-gray-400"> · </span>
+                  <LinkVenta c={c} />
+                </td>
+                <td className="py-1.5 pr-3 text-gray-500 whitespace-nowrap">{fechaHoraAr(c.created_at)}</td>
+                <td className="py-1.5 pr-3 text-right text-gray-500">{pesos(c.base)}</td>
+                <td className="py-1.5 pr-3 text-right text-gray-500">{renderTasa ? renderTasa(c) : `${(c.tasa * 100).toFixed(1)}%`}</td>
+                <td className="py-1.5 text-right font-medium text-gray-800">{renderMonto ? renderMonto(c) : pesos(c.monto)}</td>
+                {mostrarEstado && (
+                  <td className="py-1.5 pl-3 text-right">
+                    <span
+                      className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        c.estado === 'liquidada' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                      }`}
+                    >
+                      {c.estado === 'liquidada' ? 'Liquidada' : 'Pendiente'}
+                    </span>
+                  </td>
+                )}
+              </tr>
+              {abierta && c.venta_id !== null && (
+                <tr>
+                  <td colSpan={columnas} className="pb-3 pl-7">
+                    <ItemsVenta apiKey={apiKey} ventaId={c.venta_id} />
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
 type Tab = 'liquidar' | 'historial' | 'detalle'
 
 export default function ComisionesAdminPage() {
   const apiKey = useApiKey() ?? ''
   const [tab, setTab] = useState<Tab>('liquidar')
   const [pendientesBackfill, setPendientesBackfill] = useState<VentaPendiente[]>([])
+  const [vendedores, setVendedores] = useState<VendedorOpcion[]>([])
   const [generando, setGenerando] = useState<number | null>(null)
   const [generandoTodas, setGenerandoTodas] = useState(false)
   // Se incrementa después de cualquier cambio para que cada pestaña recargue.
@@ -205,6 +440,13 @@ export default function ComisionesAdminPage() {
       .then(res => (res.ok ? res.json() : []))
       .then(setPendientesBackfill)
   }, [apiKey, version])
+
+  useEffect(() => {
+    if (!apiKey) return
+    apiFetch('/admin/vendedores', apiKey)
+      .then(res => (res.ok ? res.json() : []))
+      .then(setVendedores)
+  }, [apiKey])
 
   async function generarComision(sale_id: number) {
     setGenerando(sale_id)
@@ -282,16 +524,22 @@ export default function ComisionesAdminPage() {
         ))}
       </div>
 
-      {tab === 'liquidar' && <TabLiquidar apiKey={apiKey} version={version} onCambio={refrescar} />}
+      {tab === 'liquidar' && <TabLiquidar apiKey={apiKey} vendedores={vendedores} version={version} onCambio={refrescar} />}
       {tab === 'historial' && <TabHistorial apiKey={apiKey} version={version} onCambio={refrescar} />}
-      {tab === 'detalle' && <TabDetalle apiKey={apiKey} version={version} onCambio={refrescar} />}
+      {tab === 'detalle' && <TabDetalle apiKey={apiKey} vendedores={vendedores} version={version} onCambio={refrescar} />}
     </div>
   )
 }
 
 // ─── A liquidar ──────────────────────────────────────────────────────────────
 
-function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: number; onCambio: () => void }) {
+function TabLiquidar({ apiKey, vendedores, version, onCambio }: {
+  apiKey: string
+  vendedores: VendedorOpcion[]
+  version: number
+  onCambio: () => void
+}) {
+  const [filtroVendedor, setFiltroVendedor] = useState('')
   const [semanas, setSemanas] = useState<SemanaInfo[]>([])
   const [semanaSel, setSemanaSel] = useState<string | null>(null)
   const [resumen, setResumen] = useState<ResumenSemana | null>(null)
@@ -336,16 +584,27 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
   const ultimaCerrada = semanas.find(s => s.cerrada)?.semana_desde
   const atrasadas = semanas.filter(s => s.cerrada && s.pendiente_cantidad > 0 && s.semana_desde !== ultimaCerrada)
 
+  // Con el filtro puesto, los totales, "seleccionar todos" y el botón Liquidar
+  // cuentan sólo lo que se ve: nunca se liquida a un vendedor oculto.
+  const visibles = useMemo(
+    () => (resumen?.vendedores ?? []).filter(v => !filtroVendedor || String(v.vendedor_id) === filtroVendedor),
+    [resumen, filtroVendedor],
+  )
+  const liquidacionesVisibles = (resumen?.liquidaciones ?? []).filter(
+    l => !filtroVendedor || String(l.vendedor_id) === filtroVendedor,
+  )
+  const pendienteVisible = visibles.reduce((s, v) => s + v.total, 0)
+  const liquidadoVisible = liquidacionesVisibles.reduce((s, l) => s + l.total, 0)
+
   const seleccionados = useMemo(() => {
-    if (!resumen) return []
-    return resumen.vendedores
+    return visibles
       .map(v => {
         const ids = seleccion[v.vendedor_id] ?? new Set<number>()
         const total = v.comisiones.filter(c => ids.has(c.id)).reduce((s, c) => s + c.monto, 0)
         return { vendedor: v, ids, total }
       })
       .filter(x => x.ids.size > 0)
-  }, [resumen, seleccion])
+  }, [visibles, seleccion])
   const totalSeleccionado = seleccionados.reduce((s, x) => s + x.total, 0)
 
   function toggleVendedor(v: VendedorSemana) {
@@ -365,12 +624,14 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
     })
   }
 
+  const todosTildados = visibles.every(v => (seleccion[v.vendedor_id]?.size ?? 0) === v.comisiones.length)
+
   function toggleTodos() {
-    if (!resumen) return
-    const todosCompletos = resumen.vendedores.every(v => (seleccion[v.vendedor_id]?.size ?? 0) === v.comisiones.length)
-    const next: Record<number, Set<number>> = {}
-    resumen.vendedores.forEach(v => { next[v.vendedor_id] = todosCompletos ? new Set() : new Set(v.comisiones.map(c => c.id)) })
-    setSeleccion(next)
+    setSeleccion(prev => {
+      const next = { ...prev }
+      visibles.forEach(v => { next[v.vendedor_id] = todosTildados ? new Set() : new Set(v.comisiones.map(c => c.id)) })
+      return next
+    })
   }
 
   async function liquidar() {
@@ -454,10 +715,11 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
             <div>
               <h2 className="text-lg font-semibold text-gray-900">Semana del {rangoSemana(resumen)}</h2>
               <p className="text-sm text-gray-500">
-                Pendiente {pesos(resumen.total_pendiente)}
-                {resumen.total_liquidado > 0 && <> · Ya liquidado {pesos(resumen.total_liquidado)}</>}
+                Pendiente {pesos(pendienteVisible)}
+                {liquidadoVisible > 0 && <> · Ya liquidado {pesos(liquidadoVisible)}</>}
               </p>
             </div>
+            <FiltroVendedor vendedores={vendedores} value={filtroVendedor} onChange={setFiltroVendedor} />
           </div>
 
           {resumen.en_curso && (
@@ -466,8 +728,10 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
             </div>
           )}
 
-          {resumen.vendedores.length === 0 ? (
-            <p className="text-sm text-gray-500">No hay comisiones pendientes en esta semana.</p>
+          {visibles.length === 0 ? (
+            <p className="text-sm text-gray-500">
+              No hay comisiones pendientes {filtroVendedor ? 'de este vendedor ' : ''}en esta semana.
+            </p>
           ) : (
             <div className="bg-white border border-gray-200 rounded-xl overflow-x-auto">
               <table className="w-full text-sm">
@@ -478,7 +742,7 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
                         <input
                           type="checkbox"
                           aria-label="Seleccionar todos"
-                          checked={resumen.vendedores.every(v => (seleccion[v.vendedor_id]?.size ?? 0) === v.comisiones.length)}
+                          checked={todosTildados}
                           onChange={toggleTodos}
                         />
                       )}
@@ -492,7 +756,7 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {resumen.vendedores.map(v => {
+                  {visibles.map(v => {
                     const ids = seleccion[v.vendedor_id] ?? new Set<number>()
                     const parcial = ids.size > 0 && ids.size < v.comisiones.length
                     const aPagar = v.comisiones.filter(c => ids.has(c.id)).reduce((s, c) => s + c.monto, 0)
@@ -532,47 +796,11 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
                         {abierto && (
                           <tr>
                             <td colSpan={7} className="bg-gray-50 px-4 py-3">
-                              <table className="w-full text-xs">
-                                <thead>
-                                  <tr className="text-gray-500">
-                                    <th className="w-8" />
-                                    <th className="text-left py-1">Canal</th>
-                                    <th className="text-left py-1">Cliente</th>
-                                    <th className="text-left py-1">Fecha</th>
-                                    <th className="text-right py-1">Base</th>
-                                    <th className="text-right py-1">Tasa</th>
-                                    <th className="text-right py-1">Comisión</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {v.comisiones.map(c => (
-                                    <tr key={c.id} className="border-t border-gray-200">
-                                      <td className="py-1.5">
-                                        {resumen.cerrada && (
-                                          <input
-                                            type="checkbox"
-                                            checked={ids.has(c.id)}
-                                            onChange={() => toggleComision(v.vendedor_id, c.id)}
-                                          />
-                                        )}
-                                      </td>
-                                      <td className="py-1.5">
-                                        <span className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${CANAL_COLOR[c.canal]}`}>
-                                          {CANAL_LABEL[c.canal]}
-                                        </span>
-                                      </td>
-                                      <td className="py-1.5 text-gray-700">
-                                        {c.cliente_nombre ?? '—'}
-                                        <span className="text-gray-400"> · {c.pedido_id ? `Pedido #${c.pedido_id}` : `Venta #${c.sale_id}`}</span>
-                                      </td>
-                                      <td className="py-1.5 text-gray-500">{fechaHoraAr(c.created_at)}</td>
-                                      <td className="py-1.5 text-right text-gray-500">{pesos(c.base)}</td>
-                                      <td className="py-1.5 text-right text-gray-500">{(c.tasa * 100).toFixed(1)}%</td>
-                                      <td className="py-1.5 text-right font-medium text-gray-800">{pesos(c.monto)}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                              <TablaComisiones
+                                apiKey={apiKey}
+                                comisiones={v.comisiones}
+                                seleccion={resumen.cerrada ? { ids, onToggle: id => toggleComision(v.vendedor_id, id) } : undefined}
+                              />
                             </td>
                           </tr>
                         )}
@@ -584,7 +812,7 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
             </div>
           )}
 
-          {resumen.cerrada && resumen.vendedores.length > 0 && (
+          {resumen.cerrada && visibles.length > 0 && (
             <div className="bg-white border border-gray-200 rounded-xl p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="text-xs text-gray-500 space-y-1">
@@ -637,11 +865,11 @@ function TabLiquidar({ apiKey, version, onCambio }: { apiKey: string; version: n
           )}
           {ok && <p className="text-sm text-emerald-700">{ok}</p>}
 
-          {resumen.liquidaciones.length > 0 && (
+          {liquidacionesVisibles.length > 0 && (
             <div>
               <h3 className="text-sm font-semibold text-gray-700 mb-2">Ya liquidado en esta semana</h3>
               <div className="bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
-                {resumen.liquidaciones.map(l => (
+                {liquidacionesVisibles.map(l => (
                   <div key={l.id} className="flex items-center justify-between px-4 py-2 text-sm">
                     <span className="text-gray-800">
                       {l.vendedor_nombre ?? `Vendedor #${l.vendedor_id}`}
@@ -949,9 +1177,17 @@ function TabHistorial({ apiKey, version, onCambio }: { apiKey: string; version: 
 
 // ─── Detalle / ajustes ───────────────────────────────────────────────────────
 
-function TabDetalle({ apiKey, version, onCambio }: { apiKey: string; version: number; onCambio: () => void }) {
+function TabDetalle({ apiKey, vendedores, version, onCambio }: {
+  apiKey: string
+  vendedores: VendedorOpcion[]
+  version: number
+  onCambio: () => void
+}) {
+  const [filtroVendedor, setFiltroVendedor] = useState('')
   const [comisiones, setComisiones] = useState<ComisionRow[]>([])
   const [loading, setLoading] = useState(true)
+  const [agrupar, setAgrupar] = useState(true)
+  const [expandidos, setExpandidos] = useState<Set<number>>(new Set())
   const [filtroCanal, setFiltroCanal] = useState<'' | 'mayorista' | 'minorista'>('')
   const [filtroEstado, setFiltroEstado] = useState<'' | 'pendiente' | 'liquidada'>('')
   const [desde, setDesde] = useState('')
@@ -968,6 +1204,7 @@ function TabDetalle({ apiKey, version, onCambio }: { apiKey: string; version: nu
     if (!apiKey) return
     setLoading(true)
     const params = new URLSearchParams()
+    if (filtroVendedor) params.set('vendedor_id', filtroVendedor)
     if (filtroCanal) params.set('canal', filtroCanal)
     if (filtroEstado) params.set('estado', filtroEstado)
     if (desde) params.set('desde', desde)
@@ -975,7 +1212,7 @@ function TabDetalle({ apiKey, version, onCambio }: { apiKey: string; version: nu
     const res = await apiFetch(`/admin/comisiones?${params.toString()}`, apiKey)
     if (res.ok) setComisiones(await res.json())
     setLoading(false)
-  }, [apiKey, filtroCanal, filtroEstado, desde, hasta])
+  }, [apiKey, filtroVendedor, filtroCanal, filtroEstado, desde, hasta])
 
   useEffect(() => { fetchData() }, [fetchData, version])
 
@@ -1011,6 +1248,70 @@ function TabDetalle({ apiKey, version, onCambio }: { apiKey: string; version: nu
   const totalPendiente = comisiones.filter(c => c.estado === 'pendiente').reduce((s, c) => s + c.monto, 0)
   const totalLiquidado = comisiones.filter(c => c.estado === 'liquidada').reduce((s, c) => s + c.monto, 0)
 
+  const grupos = useMemo(() => {
+    const m = new Map<number, { id: number; nombre: string; comisiones: ComisionRow[]; base: number; pendiente: number; liquidado: number }>()
+    comisiones.forEach(c => {
+      let g = m.get(c.vendedor_id)
+      if (!g) {
+        g = { id: c.vendedor_id, nombre: c.vendedor_nombre ?? `Vendedor #${c.vendedor_id}`, comisiones: [], base: 0, pendiente: 0, liquidado: 0 }
+        m.set(c.vendedor_id, g)
+      }
+      g.comisiones.push(c)
+      g.base += c.base
+      if (c.estado === 'liquidada') g.liquidado += c.monto
+      else g.pendiente += c.monto
+    })
+    return Array.from(m.values()).sort((a, b) => a.nombre.localeCompare(b.nombre))
+  }, [comisiones])
+
+  function toggleGrupo(id: number) {
+    setExpandidos(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function renderTasa(c: ComisionRow) {
+    const texto = `${(c.tasa * 100).toFixed(1)}%`
+    if (editando === c.id && editModo === 'tasa') {
+      return (
+        <input
+          type="number"
+          step="0.01"
+          autoFocus
+          value={tasaInput}
+          onChange={e => setTasaInput(e.target.value)}
+          onBlur={() => guardarEdicion(c)}
+          onKeyDown={e => { if (e.key === 'Enter') guardarEdicion(c) }}
+          className="w-20 border border-gray-300 rounded px-2 py-1 text-sm"
+        />
+      )
+    }
+    if (c.estado !== 'pendiente') return texto
+    return <button onClick={() => startEditTasa(c)} className="hover:underline">{texto}</button>
+  }
+
+  function renderMonto(c: ComisionRow) {
+    if (editando === c.id && editModo === 'monto') {
+      return (
+        <input
+          type="number"
+          step="0.01"
+          autoFocus
+          value={montoInput}
+          onChange={e => setMontoInput(e.target.value)}
+          onBlur={() => guardarEdicion(c)}
+          onKeyDown={e => { if (e.key === 'Enter') guardarEdicion(c) }}
+          className="w-24 border border-gray-300 rounded px-2 py-1 text-sm"
+        />
+      )
+    }
+    if (c.estado !== 'pendiente') return pesos(c.monto)
+    return <button onClick={() => startEditMonto(c)} className="hover:underline">{pesos(c.monto)}</button>
+  }
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 max-w-md">
@@ -1025,6 +1326,19 @@ function TabDetalle({ apiKey, version, onCambio }: { apiKey: string; version: nu
       </div>
 
       <div className="flex flex-wrap gap-2 items-center">
+        <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden text-sm">
+          {[{ valor: true, label: 'Por vendedor' }, { valor: false, label: 'Lista' }].map(o => (
+            <button
+              key={o.label}
+              onClick={() => setAgrupar(o.valor)}
+              aria-pressed={agrupar === o.valor}
+              className={`px-3 py-1.5 ${agrupar === o.valor ? 'bg-primary-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <FiltroVendedor vendedores={vendedores} value={filtroVendedor} onChange={setFiltroVendedor} />
         <select
           value={filtroCanal}
           onChange={e => setFiltroCanal(e.target.value as typeof filtroCanal)}
@@ -1051,93 +1365,74 @@ function TabDetalle({ apiKey, version, onCambio }: { apiKey: string; version: nu
       <p className="text-xs text-gray-400">Tocá la tasa o el monto de una comisión pendiente para ajustarla. Las liquidadas se editan anulando su liquidación.</p>
       {error && <p className="text-sm text-red-600">{error}</p>}
 
-      {loading ? (
+      {loading && comisiones.length === 0 ? (
         <p className="text-sm text-gray-400">Cargando...</p>
       ) : comisiones.length === 0 ? (
         <p className="text-sm text-gray-500">No hay comisiones para este filtro.</p>
       ) : (
-        <div className="bg-white border border-gray-200 rounded-xl overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-100 bg-gray-50">
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Canal</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Vendedor</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Cliente</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Fecha</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Base</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Tasa</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Monto</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Estado</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {comisiones.map(c => {
-                const editable = c.estado === 'pendiente'
-                return (
-                  <tr key={c.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3">
-                      <span className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded ${CANAL_COLOR[c.canal]}`}>
-                        {CANAL_LABEL[c.canal]}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-gray-700">{c.vendedor_nombre ?? '—'}</td>
-                    <td className="px-4 py-3 text-gray-600">{c.cliente_nombre ?? '—'}</td>
-                    <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{fechaHoraAr(c.created_at)}</td>
-                    <td className="px-4 py-3 text-gray-500">{pesos(c.base)}</td>
-                    <td className="px-4 py-3 text-gray-500">
-                      {editando === c.id && editModo === 'tasa' ? (
-                        <input
-                          type="number"
-                          step="0.01"
-                          autoFocus
-                          value={tasaInput}
-                          onChange={e => setTasaInput(e.target.value)}
-                          onBlur={() => guardarEdicion(c)}
-                          onKeyDown={e => { if (e.key === 'Enter') guardarEdicion(c) }}
-                          className="w-20 border border-gray-300 rounded px-2 py-1 text-sm"
-                        />
-                      ) : editable ? (
-                        <button onClick={() => startEditTasa(c)} className="hover:underline">
-                          {(c.tasa * 100).toFixed(1)}%
-                        </button>
-                      ) : (
-                        <>{(c.tasa * 100).toFixed(1)}%</>
+        <div className={`bg-white border border-gray-200 rounded-xl overflow-x-auto ${loading ? 'opacity-60' : ''}`}>
+          {agrupar ? (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-gray-100 bg-gray-50">
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Vendedor</th>
+                  <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Comisiones</th>
+                  <th className="hidden sm:table-cell text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Vendido</th>
+                  <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Pendiente</th>
+                  <th className="text-right px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Liquidado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {grupos.map(g => {
+                  const abierto = expandidos.has(g.id)
+                  return (
+                    <Fragment key={g.id}>
+                      <tr className="hover:bg-gray-50">
+                        <td className="px-4 py-3">
+                          <button
+                            onClick={() => toggleGrupo(g.id)}
+                            aria-expanded={abierto}
+                            className="flex items-center gap-1 text-left font-medium text-gray-800 hover:underline"
+                          >
+                            {abierto ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
+                            {g.nombre}
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 text-right text-gray-600">{g.comisiones.length}</td>
+                        <td className="hidden sm:table-cell px-4 py-3 text-right text-gray-600">{pesos(g.base)}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-amber-600">{pesos(g.pendiente)}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-emerald-600">{pesos(g.liquidado)}</td>
+                      </tr>
+                      {abierto && (
+                        <tr>
+                          <td colSpan={5} className="bg-gray-50 px-4 py-3">
+                            <TablaComisiones
+                              apiKey={apiKey}
+                              comisiones={g.comisiones}
+                              renderTasa={renderTasa}
+                              renderMonto={renderMonto}
+                              mostrarEstado
+                            />
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-gray-900">
-                      {editando === c.id && editModo === 'monto' ? (
-                        <input
-                          type="number"
-                          step="0.01"
-                          autoFocus
-                          value={montoInput}
-                          onChange={e => setMontoInput(e.target.value)}
-                          onBlur={() => guardarEdicion(c)}
-                          onKeyDown={e => { if (e.key === 'Enter') guardarEdicion(c) }}
-                          className="w-24 border border-gray-300 rounded px-2 py-1 text-sm"
-                        />
-                      ) : editable ? (
-                        <button onClick={() => startEditMonto(c)} className="hover:underline">
-                          {pesos(c.monto)}
-                        </button>
-                      ) : (
-                        <>{pesos(c.monto)}</>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
-                          c.estado === 'liquidada' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
-                        }`}
-                      >
-                        {c.estado === 'liquidada' ? 'Liquidada' : 'Pendiente'}
-                      </span>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <div className="px-4 py-3">
+              <TablaComisiones
+                apiKey={apiKey}
+                comisiones={comisiones}
+                renderTasa={renderTasa}
+                renderMonto={renderMonto}
+                mostrarVendedor
+                mostrarEstado
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

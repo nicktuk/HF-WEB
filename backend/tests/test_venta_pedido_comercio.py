@@ -14,6 +14,7 @@ from app.models.sale import Sale
 from app.models.source_website import SourceWebsite
 from app.models.stock import StockPurchase
 from app.services import comercio_pedidos, vendedor_dashboard
+from app.services.comisiones import comision_dict
 from app.services.sales import SalesService
 
 FOTO = "https://example.com/foto.jpg"
@@ -341,3 +342,25 @@ def test_reconciliar_stock_cuenta_las_entregas_mayoristas(db, comercio, producto
     SalesService(db).reconcile_delivered_stock()
     assert _stock(db, productos[0]) == 40
     assert _stock(db, productos[1]) == 46
+
+
+def test_comision_dict_expone_la_venta_para_ver_items(db, vendedor, comercio):
+    """venta_id apunta a la venta espejo (mayorista) o a la propia (minorista)."""
+    pedido = PedidoComercio(comercio_id=comercio.id, total=Decimal("100"))
+    sin_venta = PedidoComercio(comercio_id=comercio.id, total=Decimal("100"))
+    db.add_all([pedido, sin_venta])
+    db.flush()
+    espejo = Sale(seller_id=vendedor.id, origen="mayorista", pedido_mayorista_id=pedido.id)
+    propia = Sale(seller_id=vendedor.id)
+    db.add_all([espejo, propia])
+    db.flush()
+    base = dict(vendedor_id=vendedor.id, base=Decimal("100"), tasa=Decimal("0.1"), monto=Decimal("10"))
+    mayorista = Comision(pedido_id=pedido.id, **base)
+    minorista = Comision(sale_id=propia.id, **base)
+    huerfana = Comision(pedido_id=sin_venta.id, **base)
+    db.add_all([mayorista, minorista, huerfana])
+    db.flush()
+
+    assert comision_dict(mayorista)["venta_id"] == espejo.id
+    assert comision_dict(minorista)["venta_id"] == propia.id
+    assert comision_dict(huerfana)["venta_id"] is None
