@@ -114,6 +114,9 @@ def comision_dict(c: Comision) -> dict:
         "vendedor_nombre": c.vendedor.nombre if c.vendedor else None,
         "pedido_id": c.pedido_id,
         "sale_id": c.sale_id,
+        # Venta donde ver los ítems: la propia (minorista) o la espejo del
+        # pedido de comercio (mayorista).
+        "venta_id": c.sale_id if c.sale_id is not None else (c.pedido.venta.id if c.pedido and c.pedido.venta else None),
         "cliente_nombre": cliente_nombre,
         "base": float(c.base),
         "base_oferta": float(c.base_oferta or 0),
