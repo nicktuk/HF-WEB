@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import Image from 'next/image';
 import Link from 'next/link';
-import { AlertTriangle, ArrowLeft, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Plus, Trash2, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -92,6 +92,8 @@ export default function SaleDetailPage() {
   const [editComisionValor, setEditComisionValor] = useState('');
   const [editItems, setEditItems] = useState<EditItem[]>([]);
   const [productSearch, setProductSearch] = useState('');
+  // Colapsado por defecto: deja la venta limpia para capturarla.
+  const [showAddItems, setShowAddItems] = useState(false);
 
   const { data: sellers } = useCatalogSellers(apiKey, true);
 
@@ -415,11 +417,25 @@ export default function SaleDetailPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-2">
           <CardHeader>
-            <h2 className="text-lg font-semibold">Items</h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-lg font-semibold">Items</h2>
+              {isEditing && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowAddItems((v) => !v)}
+                  aria-expanded={showAddItems}
+                  aria-controls="agregar-items"
+                >
+                  {showAddItems ? <ChevronUp className="h-4 w-4 mr-1" /> : <ChevronDown className="h-4 w-4 mr-1" />}
+                  {showAddItems ? 'Ocultar' : 'Agregar items'}
+                </Button>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="space-y-4">
-            {isEditing && (
-              <div className="border rounded-lg p-3 bg-gray-50">
+            {isEditing && showAddItems && (
+              <div id="agregar-items" className="border rounded-lg p-3 bg-gray-50">
                 <div className="flex items-center gap-2 mb-3">
                   <Input
                     type="search"
