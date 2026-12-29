@@ -7,6 +7,7 @@ from sqlalchemy import func
 
 from app.models.sale import Sale, SaleItem, SaleInstallment
 from app.models.product import Product, ProductColorStock, ProductDepositStock
+from app.models.mp_pending_order import MpPendingOrder
 from app.models.stock import StockPurchase
 from app.models.catalog_seller import CatalogSeller, require_active_catalog_seller
 from app.models.comercio import EstadoHistorial
@@ -946,6 +947,13 @@ class SalesService:
         if comision is not None:
             semana = (comision.vendedor_id, comision.created_at)
             self.db.delete(comision)
+
+        # Venta web pagada por Mercado Pago: se desvincula el pedido MP, que
+        # queda como registro del pago. Sigue "completed", así un reenvío del
+        # webhook no vuelve a crear la venta.
+        self.db.query(MpPendingOrder).filter(MpPendingOrder.sale_id == sale.id).update(
+            {MpPendingOrder.sale_id: None}, synchronize_session=False
+        )
 
         self.db.delete(sale)
         self.db.flush()
